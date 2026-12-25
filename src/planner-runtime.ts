@@ -22,7 +22,7 @@ import {
 import { assignTerritoryStatus, clonePlanForDay, findTerritories, PlannerHistory } from "./planner-store";
 import { createPublicViewUrl, readPublicViewFromHash } from "./public-share";
 import { calculateScoreSummary } from "./score-summary";
-import { findStrategicRoute, recommendTargets, routePathToArrows, STATUS } from "./tools";
+import { findStrategicRoute, recommendTargets, routePathToArrows, territoriesFor, STATUS } from "./tools";
 import type {
   Alliance,
   GameConfig,
@@ -172,24 +172,30 @@ function currentEnemyAlliance(): Alliance | undefined {
 
 function scheduleSave(syncShared = true): void {
   if (readOnlyMode) return;
+  if (syncShared) collaboration?.onLocalChange();
   const indicator = $("#saveState");
   indicator.classList.add("saving");
   setSyncLabel(activeCloudProjectId ? "сохраняем…" : "Сохраняем…");
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      persistCurrentState();
-      if (syncShared) collaboration?.onLocalChange();
-      indicator.classList.remove("saving", "save-error");
-      setSyncLabel(activeCloudProjectId ? "сохранено" : "Сохранено");
-      indicator.removeAttribute("title");
-    } catch {
-      indicator.classList.remove("saving");
-      indicator.classList.add("save-error");
-      setSyncLabel("Не сохранено в браузере");
-      indicator.title = "Освободите место в браузере и сделайте Экспорт JSON";
-    }
-  }, 450);
+  saveTimer = setTimeout(flushSave, 450);
+}
+function flushSave(): void {
+  if (saveTimer === undefined) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (readOnlyMode) return;
+  const indicator = $("#saveState");
+  try {
+    persistCurrentState();
+    indicator.classList.remove("saving", "save-error");
+    setSyncLabel(activeCloudProjectId ? "сохранено" : "Сохранено");
+    indicator.removeAttribute("title");
+  } catch {
+    indicator.classList.remove("saving");
+    indicator.classList.add("save-error");
+    setSyncLabel("Не сохранено в браузере");
+    indicator.title = "Освободите место в браузере и сделайте Экспорт JSON";
+  }
 }
 
 function pushHistory(): void {
@@ -247,7 +253,7 @@ function showToast(message: string): void {
 }
 
 function getTerritory(idValue: string): Territory | undefined {
-  return mapData.territories.find((territory) => territory.id === idValue);
+  return territoriesFor(mapData).get(idValue);
 }
 
 function territoryState(territoryId: string): TerritoryState {
@@ -817,23 +823,26 @@ function renderPlanControls(): void {
   $("#planTitle").textContent = currentPlan().name.toUpperCase();
 }
 
+let routeOptionsMap: MapData | undefined;
 function renderRouteControls(): void {
   const select = $<HTMLSelectElement>("#routeTargetSelect");
-  const selected = select.value || routeTargetId || "";
-  select.replaceChildren();
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = "— Выберите территорию —";
-  select.append(placeholder);
-  const sorted = [...mapData.territories].sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, "ru"));
-  for (const territory of sorted) {
-    const option = document.createElement("option");
-    option.value = territory.id;
-    const efficiency = territory.type === "workbench" ? gameConfig.workbenches[territory.size]?.efficiency : undefined;
-    option.textContent = `${territory.name} · ${territoryTypeLabel(territory)} · ${territoryMetrics(territory)}${efficiency ? ` · ×${efficiency.toFixed(2)}` : ""}`;
-    select.append(option);
+  if (routeOptionsMap !== mapData) {
+    routeOptionsMap = mapData;
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "— Выберите территорию —";
+    select.append(placeholder);
+    const sorted = [...mapData.territories].sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, "ru"));
+    for (const territory of sorted) {
+      const option = document.createElement("option");
+      option.value = territory.id;
+      const efficiency = territory.type === "workbench" ? gameConfig.workbenches[territory.size]?.efficiency : undefined;
+      option.textContent = `${territory.name} · ${territoryTypeLabel(territory)} · ${territoryMetrics(territory)}${efficiency ? ` · ×${efficiency.toFixed(2)}` : ""}`;
+      select.append(option);
+    }
+    select.value = routeTargetId ?? "";
   }
-  if (sorted.some(({ id }) => id === selected)) select.value = selected;
   updateRouteResult();
   renderRouteRecommendations();
 }
@@ -1136,10 +1145,6 @@ function renderAlliances(): void {
   });
 }
 
-function territoryAssignmentName(territory: Territory): string {
-  return territory.bastionLevel && territory.bastionIndex ? territory.name : territory.name;
-}
-
 function territoryAssignmentOrder(left: Territory, right: Territory): number {
   const leftLevel = left.bastionLevel ?? Number.MAX_SAFE_INTEGER;
   const rightLevel = right.bastionLevel ?? Number.MAX_SAFE_INTEGER;
@@ -1153,7 +1158,7 @@ function renderTerritoryAssignments(): void {
   list.replaceChildren();
   if (!supportsTerritoryTags()) return;
   const tags = currentPlan().territoryTags;
-  const byId = new Map(mapData.territories.map((territory) => [territory.id, territory]));
+  const byId = territoriesFor(mapData);
   const addGroup = (title: string, color: string, groupTags: typeof tags): void => {
     const territories = groupTags
       .map((tag) => ({ tag, territory: byId.get(tag.territoryId) }))
@@ -1168,7 +1173,7 @@ function renderTerritoryAssignments(): void {
       row.className = "assignment-row";
       const focus = document.createElement("button");
       focus.className = "assignment-focus";
-      focus.textContent = territoryAssignmentName(territory);
+      focus.textContent = territory.name;
       focus.title = `Показать ${territory.name} на карте`;
       focus.addEventListener("click", () => focusTerritory(territory));
       row.append(focus);
@@ -1563,7 +1568,8 @@ async function importProject(file: File): Promise<void> {
     const warning = changesMap ? ` и переключит карту на «${entry.name}»` : "";
     if (!confirm(`Импортировать проект с ${imported.plans.length} планами${warning}? Текущий проект будет заменён.`)) return;
     if (changesMap) {
-      collaboration?.leaveProject();
+      if (collaboration?.isConnected()) await collaboration.leaveProject();
+      else persistCurrentState();
       await activateMap(importedMapId, imported);
       localStorage.setItem(MAP_SELECTION_KEY, importedMapId);
     } else {
@@ -1584,17 +1590,19 @@ async function importProject(file: File): Promise<void> {
 }
 
 async function exportPng(copyToClipboard = false, highQuality = false): Promise<void> {
-  await exportMapPng({
-    stage,
-    worldGroup,
-    layer: sceneLayer,
-    map: mapData,
-    state,
-    plan: currentPlan(),
-    copyToClipboard,
-    highQuality,
-    notify: showToast,
-  });
+  try {
+    await exportMapPng({
+      worldGroup,
+      map: mapData,
+      state,
+      plan: currentPlan(),
+      copyToClipboard,
+      highQuality,
+      notify: showToast,
+    });
+  } catch {
+    showToast("Не удалось создать PNG. Попробуйте обычное качество или экспорт JSON.");
+  }
 }
 function resetPlan(): void {
   if (!confirm(`Сбросить все статусы, стрелки и подписи в плане «${currentPlan().name}»?`)) return;
@@ -1605,6 +1613,7 @@ function resetPlan(): void {
 }
 
 function bindUi(): void {
+  window.addEventListener("pagehide", flushSave);
   const changeMap = (event: Event): void => void switchMap((event.currentTarget as HTMLSelectElement).value);
   $<HTMLSelectElement>("#mapSelect").addEventListener("change", changeMap);
   $<HTMLSelectElement>("#mobileMapSelect").addEventListener("change", changeMap);
@@ -1779,6 +1788,7 @@ function resetMapInteraction(): void {
 
 async function activateMap(mapId: string, incomingState?: PlannerState, skipPersist = false): Promise<void> {
   clearTimeout(saveTimer);
+  saveTimer = undefined;
   if (mapData && state && incomingState === undefined && !readOnlyMode && !skipPersist) persistCurrentState();
   await loadMapAssets(mapId);
   const localState = loadState();
@@ -1825,7 +1835,7 @@ async function switchMap(mapId: string): Promise<void> {
       renderMapSelectors();
       return;
     }
-    collaboration.leaveProject();
+    await collaboration.leaveProject();
   }
   try {
     await activateMap(mapId);
@@ -1938,6 +1948,7 @@ export async function startPlanner(): Promise<void> {
         applyViewBox();
         $("#zoomValue").textContent = `${Math.round((mapData.width / viewBox.width) * 100)}%`;
       } else fitMap();
+      sceneLayer.draw();
       $("#mapEmpty").remove();
     });
   } catch (error: unknown) {

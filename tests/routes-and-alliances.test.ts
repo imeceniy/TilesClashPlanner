@@ -126,3 +126,21 @@ test("target recommendations favor efficiency per required territory", () => {
   assert.ok(recommendations.every(({ recommendationScore }) => Number.isFinite(recommendationScore)));
   assert.ok(recommendations[0]!.recommendationScore >= recommendations[1]!.recommendationScore);
 });
+
+test("batch recommendations match individual routes with blocked and captured territories", () => {
+  const plan = blankPlan("p", "P", "2026-08-16");
+  const config = { lairs: {}, workbenches: {} };
+  plan.territories["workbench-XXL01"] = { territoryId: "workbench-XXL01", status: "secondary" };
+  plan.territories["lair-M30"] = { territoryId: "lair-M30", status: "captured" };
+  const results = recommendTargets(map, "base-nw", plan, config, Infinity);
+  const byId = new Map(results.map((item) => [item.territoryId, item]));
+  for (const { id, type } of map.territories) {
+    if (type !== "workbench") continue;
+    const route = findStrategicRoute(map, "base-nw", id, plan, config, 1, false);
+    assert.equal(byId.has(id), route.reachable, id);
+    if (!route.reachable) continue;
+    assert.equal(byId.get(id)?.routeScore, route.score, id);
+    assert.equal(byId.get(id)?.uncapturedCount, route.uncapturedCount, id);
+  }
+  assert.deepEqual(recommendTargets(map, "missing", plan, config), []);
+});

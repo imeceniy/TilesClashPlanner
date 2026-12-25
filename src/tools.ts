@@ -57,7 +57,7 @@ function adjacencyFor(map: MapData): Map<string, string[]> {
   return adjacency;
 }
 
-function territoriesFor(map: MapData): Map<string, Territory> {
+export function territoriesFor(map: MapData): Map<string, Territory> {
   const cached = territoryCache.get(map);
   if (cached) return cached;
   const territories = new Map(map.territories.map((territory) => [territory.id, territory]));
@@ -100,13 +100,13 @@ function describePath(path: string[], map: MapData, plan?: Plan): RouteAlternati
   return { path, score, uncapturedCount, enemyCount };
 }
 
-function shortestWeightedPath(
+function weightedPaths(
   map: MapData,
   fromBaseId: string,
-  targetTerritoryId: string,
+  targetTerritoryId: string | undefined,
   plan?: Plan,
   bannedEdges = new Set<string>(),
-): string[] {
+) {
   const adjacency = adjacencyFor(map);
   const territories = territoriesFor(map);
   const blocked = blockedTerritories(plan);
@@ -135,14 +135,20 @@ function shortestWeightedPath(
       pending.add(next);
     }
   }
-  if (!distances.has(targetTerritoryId)) return [];
-  const path = [targetTerritoryId];
-  while (path[0] !== fromBaseId) {
-    const parent = previous.get(path[0]!);
-    if (!parent) return [];
-    path.unshift(parent);
-  }
-  return path;
+  return (targetTerritoryId: string): string[] => {
+    if (!distances.has(targetTerritoryId)) return [];
+    const path = [targetTerritoryId];
+    while (path[0] !== fromBaseId) {
+      const parent = previous.get(path[0]!);
+      if (!parent) return [];
+      path.unshift(parent);
+    }
+    return path;
+  };
+}
+
+function shortestWeightedPath(map: MapData, from: string, target: string, plan?: Plan, bannedEdges?: Set<string>): string[] {
+  return weightedPaths(map, from, target, plan, bannedEdges)(target);
 }
 
 function unreachableTerritories(map: MapData, fromBaseId: string, plan?: Plan): string[] {
@@ -235,12 +241,15 @@ export function findRoute(
 }
 
 export function recommendTargets(map: MapData, baseId: string, plan: Plan, config: GameConfig, limit = 5): TargetRecommendation[] {
+  if (!map.bases.some((base) => base.id === baseId) && !territoriesFor(map).has(baseId)) return [];
+  const pathTo = weightedPaths(map, baseId, undefined, plan);
   return map.territories
     .filter(({ type }) => type === "workbench")
     .map((territory) => {
       const efficiency = config.workbenches[territory.size]?.efficiency ?? 1;
-      const route = findStrategicRoute(map, baseId, territory.id, plan, config, 1, false);
-      if (!route.reachable) return null;
+      const path = pathTo(territory.id);
+      if (!path.length) return null;
+      const route = describePath(path, map, plan);
       const uncapturedCount = route.uncapturedCount ?? 0;
       return {
         territoryId: territory.id,

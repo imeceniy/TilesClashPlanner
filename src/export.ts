@@ -74,9 +74,7 @@ export function allianceTerritorySummariesForExport(map: MapData, plan: Plan, st
 }
 
 interface PngExportOptions {
-  stage: Konva.Stage;
   worldGroup: Konva.Group;
-  layer: Konva.Layer;
   map: MapData;
   state: PlannerState;
   plan: Plan;
@@ -86,8 +84,7 @@ interface PngExportOptions {
 }
 
 export async function exportMapPng(options: PngExportOptions): Promise<void> {
-  const { stage, worldGroup, layer, map, state, plan, copyToClipboard, highQuality = false, notify } = options;
-  const originalSize = stage.size();
+  const { worldGroup, map, state, plan, copyToClipboard, highQuality = false, notify } = options;
   const originalPosition = worldGroup.position();
   const originalScale = worldGroup.scale();
   const sidebarWidth = 310;
@@ -259,28 +256,29 @@ export async function exportMapPng(options: PngExportOptions): Promise<void> {
     );
   overlay.add(sidebar);
   worldGroup.add(overlay);
-  stage.size({ width: exportWidth, height: exportHeight });
-  worldGroup.position({ x: 0, y: bannerHeight });
-  worldGroup.scale({ x: 1, y: 1 });
-  layer.draw();
-  const dataUrl = stage.toDataURL({
-    x: 0,
-    y: 0,
-    width: exportWidth,
-    height: exportHeight,
-    // A separate HD export stays below 3600px on its largest side. This is
-    // noticeably sharper while avoiding the memory spikes Safari gets at 4K+.
-    pixelRatio: highQuality
-      ? Math.min(3, 3600 / Math.max(exportWidth, exportHeight))
-      : Math.min(2, 2400 / Math.max(exportWidth, exportHeight)),
-    mimeType: "image/png",
-  });
-  overlay.destroy();
-  stage.size(originalSize);
-  worldGroup.position(originalPosition);
-  worldGroup.scale(originalScale);
-  layer.draw();
-  const blob = await (await fetch(dataUrl)).blob();
+  let encoding: Promise<unknown>;
+  try {
+    worldGroup.position({ x: 0, y: bannerHeight });
+    worldGroup.scale({ x: 1, y: 1 });
+    encoding = worldGroup.toBlob({
+      x: 0,
+      y: 0,
+      width: exportWidth,
+      height: exportHeight,
+      // A separate HD export stays below 3600px on its largest side. This is
+      // noticeably sharper while avoiding the memory spikes Safari gets at 4K+.
+      pixelRatio: highQuality
+        ? Math.min(3, 3600 / Math.max(exportWidth, exportHeight))
+        : Math.min(2, 2400 / Math.max(exportWidth, exportHeight)),
+      mimeType: "image/png",
+    });
+  } finally {
+    overlay.destroy();
+    worldGroup.position(originalPosition);
+    worldGroup.scale(originalScale);
+  }
+  const blob = await encoding;
+  if (!(blob instanceof Blob)) throw new Error("Не удалось создать PNG");
   const download = (): void => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);

@@ -92,7 +92,7 @@ export class CollaborationPanel {
   isConnected(): boolean {
     return Boolean(this.current);
   }
-  leaveProject(): void {
+  async leaveProject(): Promise<void> {
     this.events?.close();
     this.events = null;
     this.syncEngine?.stop();
@@ -101,7 +101,7 @@ export class CollaborationPanel {
     this.unresolved = null;
     this.hooks.setRole(null);
     localStorage.removeItem("tiles-clash-planner:active-cloud-project");
-    void this.hooks.leaveCloudProject?.();
+    await this.hooks.leaveCloudProject?.();
     this.renderProjects();
   }
 
@@ -263,8 +263,9 @@ export class CollaborationPanel {
         .catch((error) => {
           const status = (error as Error & { status?: number }).status;
           if (status === 401 || status === 403 || status === 404) {
-            this.leaveProject();
-            this.hooks.notify("Доступ к общему проекту отозван.");
+            return this.leaveProject().then(() => {
+              this.hooks.notify("Доступ к общему проекту отозван.");
+            });
           }
         });
     });
